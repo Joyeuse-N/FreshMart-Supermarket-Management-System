@@ -1,0 +1,8 @@
+# Environment and secret files
+.env*
+!.env.example
+
+# Dependencies and generated files
+node_modules/
+coverage/
+*.log

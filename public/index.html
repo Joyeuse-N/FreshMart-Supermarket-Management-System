@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>FreshMart | Store operations</title>
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/">Fresh<span>Mart</span></a>
+    <span class="branch"><span class="status-dot"></span> Kigali Central</span>
+  </header>
+  <main>
+    <section class="intro">
+      <div><p class="eyebrow">STORE OPERATIONS</p><h1>Good morning, team.</h1><p class="muted">Your branch at a glance.</p></div>
+      <div class="date" id="today"></div>
+    </section>
+    <section class="metrics" aria-label="Today's performance">
+      <article class="metric"><span>Today's revenue</span><strong id="revenue">RWF 0</strong><small>Across all transactions</small></article>
+      <article class="metric"><span>Transactions</span><strong id="transactions">0</strong><small>Today's completed sales</small></article>
+      <article class="metric"><span>Loyalty points</span><strong id="points">0</strong><small>Earned by customers today</small></article>
+    </section>
+    <section class="panel">
+      <div class="panel-head"><div><p class="eyebrow">INVENTORY</p><h2>Products in your store</h2></div><button id="refresh" class="button secondary">Refresh</button></div>
+      <div class="table-wrap"><table><thead><tr><th>Product</th><th>SKU</th><th>Category</th><th>Price</th><th>In stock</th><th></th></tr></thead><tbody id="products"></tbody></table></div>
+      <p id="message" class="message" role="status"></p>
+    </section>
+  </main>
+  <footer>FreshMart · Better shopping, closer to home.</footer>
+  <script src="/app.js" defer></script>
+</body>
+</html>

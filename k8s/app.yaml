@@ -1,0 +1,76 @@
+apiVersion: v1
+kind: Secret
+metadata:
+  name: freshmart-app
+  namespace: freshmart
+type: Opaque
+stringData:
+  DATABASE_URL: postgres://freshmart:change-me-before-deployment@postgres:5432/freshmart
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: freshmart
+  namespace: freshmart
+spec:
+  replicas: 2
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app: freshmart
+  template:
+    metadata:
+      labels:
+        app: freshmart
+    spec:
+      containers:
+        - name: freshmart
+          image: ghcr.io/your-org/freshmart:latest
+          ports:
+            - containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+            - name: BRANCH_NAME
+              value: Kigali Central
+            - name: DATABASE_URL
+              valueFrom:
+                secretKeyRef:
+                  name: freshmart-app
+                  key: DATABASE_URL
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 10
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+            initialDelaySeconds: 20
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: freshmart
+  namespace: freshmart
+spec:
+  selector:
+    app: freshmart
+  ports:
+    - port: 80
+      targetPort: 3000
+  type: NodePort

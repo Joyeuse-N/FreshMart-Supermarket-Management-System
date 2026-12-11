@@ -1,0 +1,30 @@
+replicaCount: 2
+
+image:
+  repository: ghcr.io/your-org/freshmart
+  tag: latest
+  pullPolicy: IfNotPresent
+
+service:
+  type: NodePort
+  port: 80
+
+branchName: Kigali Central
+database:
+  name: freshmart
+  user: freshmart
+  password: change-me-before-deployment
+  url: ""
+  existingSecret: ""
+
+postgres:
+  image: postgres:16-alpine
+  storage: 1Gi
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi

@@ -1,0 +1,61 @@
+pipeline {
+  agent any
+  environment {
+    IMAGE = "ghcr.io/${env.GITHUB_REPOSITORY ?: 'your-org/freshmart'}"
+    RELEASE_TAG = "${env.BUILD_NUMBER}"
+  }
+  stages {
+    stage('Checkout') {
+      steps { checkout scm }
+    }
+    stage('Install and unit test') {
+      steps {
+        sh 'npm ci'
+        sh 'npm run check'
+        sh 'npm test'
+      }
+    }
+    stage('Integration test') {
+      steps {
+        script {
+          def buildSlug = env.BUILD_TAG.toLowerCase().replaceAll(/[^a-z0-9_-]/, '-')
+          env.COMPOSE_PROJECT_NAME = "freshmart-ci-${buildSlug.takeRight(45)}"
+          def jobPortOffset = (env.JOB_NAME.hashCode() & 0x7fffffff) % 1000
+          env.DB_FORWARD_PORT = "${15432 + ((env.BUILD_NUMBER.toInteger() + jobPortOffset) % 1000)}"
+        }
+        sh 'docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db'
+        sh 'npm run test:integration'
+      }
+      post {
+        always { sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down' }
+      }
+    }
+    stage('SAST') {
+      steps {
+        sh 'docker run --rm -v "$WORKSPACE:/src" semgrep/semgrep semgrep scan --config p/javascript --error /src'
+      }
+    }
+    stage('Build and publish image') {
+      when { branch 'main' }
+      steps {
+        withCredentials([usernamePassword(credentialsId: 'ghcr-credentials', usernameVariable: 'REGISTRY_USER', passwordVariable: 'REGISTRY_TOKEN')]) {
+          sh 'echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin'
+          sh 'docker build -t "$IMAGE:$RELEASE_TAG" -t "$IMAGE:latest" .'
+          sh 'docker push "$IMAGE:$RELEASE_TAG"'
+          sh 'docker push "$IMAGE:latest"'
+        }
+      }
+    }
+    stage('Deploy') {
+      when { branch 'main' }
+      steps {
+        withCredentials([file(credentialsId: 'freshmart-kubeconfig', variable: 'KUBECONFIG')]) {
+          sh 'helm upgrade --install freshmart ./helm/freshmart --namespace freshmart --create-namespace --set image.repository="$IMAGE" --set image.tag="$RELEASE_TAG" --set database.existingSecret=freshmart-db --wait --timeout 180s'
+        }
+      }
+    }
+  }
+  post {
+    always { sh 'docker logout ghcr.io || true' }
+  }
+}
