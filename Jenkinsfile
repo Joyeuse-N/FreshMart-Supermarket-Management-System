@@ -45,7 +45,14 @@ pipeline {
 
             post {
                 always {
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down'
+                    echo '===== DATABASE CONTAINER STATUS ====='
+                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" ps -a || true'
+
+                    echo '===== POSTGRESQL DATABASE LOGS ====='
+                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-color db || true'
+
+                    echo '===== CLEANING UP TEST CONTAINERS ====='
+                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down || true'
                 }
             }
         }
