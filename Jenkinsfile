@@ -36,10 +36,17 @@ pipeline {
                     env.COMPOSE_PROJECT_NAME = "freshmart-ci-${shortSlug}"
 
                     def jobPortOffset = (env.JOB_NAME.hashCode() & 0x7fffffff) % 1000
+
                     env.DB_FORWARD_PORT = "${15432 + ((env.BUILD_NUMBER.toInteger() + jobPortOffset) % 1000)}"
                 }
 
+                // Verify database initialization file in Jenkins workspace
+                sh 'pwd && ls -ld db db/init.sql && git ls-files --error-unmatch db/init.sql'
+
+                // Start PostgreSQL database
                 sh 'docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db'
+
+                // Run integration tests
                 sh 'npm run test:integration'
             }
 
@@ -75,7 +82,9 @@ pipeline {
                     passwordVariable: 'REGISTRY_TOKEN'
                 )]) {
                     sh 'echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin'
+
                     sh 'docker build -t "$IMAGE:$RELEASE_TAG" -t "$IMAGE:latest" .'
+
                     sh 'docker push "$IMAGE:$RELEASE_TAG"'
                     sh 'docker push "$IMAGE:latest"'
                 }
