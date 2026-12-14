@@ -1,3 +1,4 @@
+```groovy
 pipeline {
     agent any
 
@@ -84,7 +85,7 @@ pipeline {
 
         stage('SAST') {
             steps {
-                sh 'docker run --rm -v "$WORKSPACE:/src" semgrep/semgrep semgrep scan --config p/javascript --error /src'
+                sh 'docker run --rm -v "$WORKSPACE:/src" semgrep/semgrep semgrep scan --config p/javascript --error --no-git-ignore /src/src /src/public /src/tests'
             }
         }
 
@@ -131,3 +132,4 @@ pipeline {
         }
     }
 }
+```
