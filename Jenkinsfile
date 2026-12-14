@@ -57,7 +57,7 @@ pipeline {
                 // Connect Jenkins to the temporary PostgreSQL network
                 sh 'docker network connect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER"'
 
-                // Run integration tests using PostgreSQL service name
+                // Run integration tests
                 withEnv([
                     'TEST_DB_HOST=db',
                     'TEST_DB_PORT=5432'
@@ -85,7 +85,20 @@ pipeline {
 
         stage('SAST') {
             steps {
-                sh 'docker run --rm -v "$WORKSPACE:/src" semgrep/semgrep semgrep scan --config p/javascript --error --no-git-ignore /src/src /src/public /src/tests'
+                sh '''
+                    WORKSPACE_RELATIVE="${WORKSPACE#/var/jenkins_home}"
+
+                    docker run --rm \
+                        -v jenkins_home_2_580_3:/jenkins_home:ro \
+                        semgrep/semgrep \
+                        semgrep scan \
+                        --config p/javascript \
+                        --error \
+                        --no-git-ignore \
+                        "/jenkins_home${WORKSPACE_RELATIVE}/src" \
+                        "/jenkins_home${WORKSPACE_RELATIVE}/public" \
+                        "/jenkins_home${WORKSPACE_RELATIVE}/tests"
+                '''
             }
         }
 
