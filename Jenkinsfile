@@ -1,4 +1,4 @@
-
+```groovy
 pipeline {
     agent any
 
@@ -27,7 +27,8 @@ pipeline {
         stage('Integration test') {
             steps {
                 script {
-                    def buildSlug = env.BUILD_TAG.toLowerCase().replaceAll(/[^a-z0-9_-]/, '-')
+                    def buildSlug = env.BUILD_TAG.toLowerCase()
+                        .replaceAll(/[^a-z0-9_-]/, '-')
 
                     def shortSlug = buildSlug.length() > 45
                         ? buildSlug.substring(buildSlug.length() - 45)
@@ -35,19 +36,34 @@ pipeline {
 
                     env.COMPOSE_PROJECT_NAME = "freshmart-ci-${shortSlug}"
 
-                    def jobPortOffset = (env.JOB_NAME.hashCode() & 0x7fffffff) % 1000
+                    def jobPortOffset =
+                        (env.JOB_NAME.hashCode() & 0x7fffffff) % 1000
 
-                    env.DB_FORWARD_PORT = "${15432 + ((env.BUILD_NUMBER.toInteger() + jobPortOffset) % 1000)}"
+                    env.DB_FORWARD_PORT =
+                        "${15432 + ((env.BUILD_NUMBER.toInteger() + jobPortOffset) % 1000)}"
+
+                    env.JENKINS_CONTAINER = sh(
+                        script: 'hostname',
+                        returnStdout: true
+                    ).trim()
                 }
 
-                // Verify database initialization file in Jenkins workspace
+                // Verify database initialization file
                 sh 'pwd && ls -ld db db/init.sql && git ls-files --error-unmatch db/init.sql'
 
                 // Start PostgreSQL database
                 sh 'docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db'
 
-                // Run integration tests
-                sh 'npm run test:integration'
+                // Connect Jenkins to the temporary PostgreSQL network
+                sh 'docker network connect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER"'
+
+                // Run integration tests using PostgreSQL service name
+                withEnv([
+                    'TEST_DB_HOST=db',
+                    'TEST_DB_PORT=5432'
+                ]) {
+                    sh 'npm run test:integration'
+                }
             }
 
             post {
@@ -57,6 +73,9 @@ pipeline {
 
                     echo '===== POSTGRESQL DATABASE LOGS ====='
                     sh 'docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-color db || true'
+
+                    echo '===== DISCONNECT JENKINS FROM TEST NETWORK ====='
+                    sh 'docker network disconnect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER" || true'
 
                     echo '===== CLEANING UP TEST CONTAINERS ====='
                     sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down || true'
@@ -113,3 +132,4 @@ pipeline {
         }
     }
 }
+```
