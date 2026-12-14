@@ -16,69 +16,121 @@ pipeline {
             }
         }
 
-        stage('Install and unit test') {
+        stage('Install and Unit Test') {
             steps {
-                sh 'npm ci'
-                sh 'npm run check'
-                sh 'npm test'
+                sh '''
+                    npm ci
+                    npm run check
+                    npm test
+                '''
             }
         }
 
-        stage('Integration test') {
+        stage('Integration Test') {
             steps {
                 script {
-                    def buildSlug = env.BUILD_TAG.toLowerCase()
-                        .replaceAll(/[^a-z0-9_-]/, '-')
+                    def projectSlug = env.BUILD_TAG
+                        .toLowerCase()
+                        .replaceAll('[^a-z0-9_-]', '-')
 
-                    def shortSlug = buildSlug.length() > 45
-                        ? buildSlug.substring(buildSlug.length() - 45)
-                        : buildSlug
-
-                    env.COMPOSE_PROJECT_NAME = "freshmart-ci-${shortSlug}"
-
-                    def jobPortOffset =
-                        (env.JOB_NAME.hashCode() & 0x7fffffff) % 1000
+                    env.COMPOSE_PROJECT_NAME =
+                        "freshmart-ci-${projectSlug}"
 
                     env.DB_FORWARD_PORT =
-                        "${15432 + ((env.BUILD_NUMBER.toInteger() + jobPortOffset) % 1000)}"
+                        "${20000 + (env.BUILD_NUMBER.toInteger() % 20000)}"
+                }
 
-                    env.JENKINS_CONTAINER = sh(
+                sh '''
+                    set -e
+
+                    echo "===== CHECK DATABASE INITIALIZATION FILE ====="
+
+                    test -f db/init.sql
+
+                    echo "===== START TEMPORARY POSTGRESQL DATABASE ====="
+
+                    docker compose \
+                        -p "$COMPOSE_PROJECT_NAME" \
+                        up -d --wait db
+                '''
+
+                script {
+                    env.JENKINS_CONTAINER_ID = sh(
                         script: 'hostname',
                         returnStdout: true
                     ).trim()
                 }
 
-                // Verify database initialization file
-                sh 'pwd && ls -ld db db/init.sql && git ls-files --error-unmatch db/init.sql'
+                sh '''
+                    set -e
 
-                // Start PostgreSQL database
-                sh 'docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db'
+                    echo "===== CONNECT JENKINS TO TEST NETWORK ====="
 
-                // Connect Jenkins to the temporary PostgreSQL network
-                sh 'docker network connect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER"'
+                    DB_NETWORK="${COMPOSE_PROJECT_NAME}_default"
 
-                // Run integration tests
+                    docker network connect \
+                        "$DB_NETWORK" \
+                        "$JENKINS_CONTAINER_ID" || true
+
+                    echo "===== CHECK POSTGRESQL TABLES ====="
+
+                    docker compose \
+                        -p "$COMPOSE_PROJECT_NAME" \
+                        exec -T db sh -c '
+                            echo "DATABASE=$POSTGRES_DB"
+                            echo "USER=$POSTGRES_USER"
+
+                            psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+                                SELECT current_database(), current_schema();
+
+                                SELECT tablename
+                                FROM pg_tables
+                                WHERE schemaname = current_schema()
+                                ORDER BY tablename;
+                            "
+                        '
+                '''
+
                 withEnv([
                     'TEST_DB_HOST=db',
                     'TEST_DB_PORT=5432'
                 ]) {
-                    sh 'npm run test:integration'
+                    sh '''
+                        echo "===== RUN INTEGRATION TESTS ====="
+                        npm run test:integration
+                    '''
                 }
             }
 
             post {
                 always {
-                    echo '===== DATABASE CONTAINER STATUS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" ps -a || true'
+                    sh '''
+                        echo "===== DATABASE CONTAINER STATUS ====="
 
-                    echo '===== POSTGRESQL DATABASE LOGS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-color db || true'
+                        docker compose \
+                            -p "$COMPOSE_PROJECT_NAME" \
+                            ps -a || true
 
-                    echo '===== DISCONNECT JENKINS FROM TEST NETWORK ====='
-                    sh 'docker network disconnect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER" || true'
+                        echo "===== POSTGRESQL DATABASE LOGS ====="
 
-                    echo '===== CLEANING UP TEST CONTAINERS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down || true'
+                        docker compose \
+                            -p "$COMPOSE_PROJECT_NAME" \
+                            logs db || true
+
+                        echo "===== DISCONNECT JENKINS FROM TEST NETWORK ====="
+
+                        DB_NETWORK="${COMPOSE_PROJECT_NAME}_default"
+
+                        docker network disconnect \
+                            "$DB_NETWORK" \
+                            "$JENKINS_CONTAINER_ID" || true
+
+                        echo "===== CLEANING UP TEST CONTAINERS AND VOLUMES ====="
+
+                        docker compose \
+                            -p "$COMPOSE_PROJECT_NAME" \
+                            down -v || true
+                    '''
                 }
             }
         }
@@ -102,47 +154,65 @@ pipeline {
             }
         }
 
-        stage('Build and publish image') {
+        stage('Build and Publish Image') {
             when {
                 branch 'main'
             }
 
             steps {
-                withCredentials([usernamePassword(
-                    credentialsId: 'ghcr-credentials',
-                    usernameVariable: 'REGISTRY_USER',
-                    passwordVariable: 'REGISTRY_TOKEN'
-                )]) {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'ghcr-credentials',
+                        usernameVariable: 'REGISTRY_USER',
+                        passwordVariable: 'REGISTRY_TOKEN'
+                    )
+                ]) {
                     sh '''
+                        set -e
+
+                        echo "===== LOGIN TO GITHUB CONTAINER REGISTRY ====="
+
                         echo "$REGISTRY_TOKEN" | docker login ghcr.io \
-                            -u "$REGISTRY_USER" --password-stdin
+                            -u "$REGISTRY_USER" \
+                            --password-stdin
+
+                        echo "===== BUILD DOCKER IMAGE ====="
 
                         docker build \
                             -t "$IMAGE:$RELEASE_TAG" \
                             -t "$IMAGE:latest" .
 
+                        echo "===== PUSH VERSIONED IMAGE ====="
+
                         docker push "$IMAGE:$RELEASE_TAG"
+
+                        echo "===== PUSH LATEST IMAGE ====="
+
                         docker push "$IMAGE:latest"
                     '''
                 }
             }
         }
 
-        stage('Deploy') {
+        stage('Deploy to Kubernetes') {
             when {
                 branch 'main'
             }
 
             steps {
-                withCredentials([file(
-                    credentialsId: 'minikube-kubeconfig',
-                    variable: 'KUBECONFIG'
-                )]) {
+                withCredentials([
+                    file(
+                        credentialsId: 'minikube-kubeconfig',
+                        variable: 'KUBECONFIG_FILE'
+                    )
+                ]) {
                     sh '''
-                        echo "Checking Minikube connection..."
-                        kubectl get nodes
+                        set -e
 
-                        echo "Deploying FreshMart with Helm..."
+                        export KUBECONFIG="$KUBECONFIG_FILE"
+
+                        echo "===== DEPLOY FRESHMART USING HELM ====="
+
                         helm upgrade --install freshmart ./helm/freshmart \
                             --namespace freshmart \
                             --create-namespace \
@@ -150,15 +220,21 @@ pipeline {
                             --set image.tag="$RELEASE_TAG" \
                             --set database.existingSecret=freshmart-db \
                             --wait \
-                            --timeout 180s
+                            --timeout 5m
 
-                        echo "Checking FreshMart deployment..."
+                        echo "===== CHECK DEPLOYMENT ROLLOUT ====="
+
                         kubectl rollout status deployment/freshmart \
-                            --namespace freshmart \
-                            --timeout=180s
+                            -n freshmart \
+                            --timeout=5m
 
-                        echo "Checking application pods..."
-                        kubectl get pods --namespace freshmart
+                        echo "===== CHECK PODS ====="
+
+                        kubectl get pods -n freshmart
+
+                        echo "===== CHECK SERVICES ====="
+
+                        kubectl get services -n freshmart
                     '''
                 }
             }
@@ -167,7 +243,11 @@ pipeline {
 
     post {
         always {
-            sh 'docker logout ghcr.io || true'
+            sh '''
+                echo "===== PIPELINE FINISHED ====="
+
+                docker logout ghcr.io || true
+            '''
         }
     }
 }
