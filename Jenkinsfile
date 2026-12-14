@@ -89,7 +89,7 @@ pipeline {
                     WORKSPACE_RELATIVE="${WORKSPACE#/var/jenkins_home}"
 
                     docker run --rm \
-                        -v jenkins_home_2_580_3:/jenkins_home:ro \
+                        -v jenkins_home:/jenkins_home:ro \
                         semgrep/semgrep \
                         semgrep scan \
                         --config p/javascript \
@@ -113,12 +113,17 @@ pipeline {
                     usernameVariable: 'REGISTRY_USER',
                     passwordVariable: 'REGISTRY_TOKEN'
                 )]) {
-                    sh 'echo "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USER" --password-stdin'
+                    sh '''
+                        echo "$REGISTRY_TOKEN" | docker login ghcr.io \
+                            -u "$REGISTRY_USER" --password-stdin
 
-                    sh 'docker build -t "$IMAGE:$RELEASE_TAG" -t "$IMAGE:latest" .'
+                        docker build \
+                            -t "$IMAGE:$RELEASE_TAG" \
+                            -t "$IMAGE:latest" .
 
-                    sh 'docker push "$IMAGE:$RELEASE_TAG"'
-                    sh 'docker push "$IMAGE:latest"'
+                        docker push "$IMAGE:$RELEASE_TAG"
+                        docker push "$IMAGE:latest"
+                    '''
                 }
             }
         }
@@ -130,10 +135,31 @@ pipeline {
 
             steps {
                 withCredentials([file(
-                    credentialsId: 'freshmart-kubeconfig',
+                    credentialsId: 'minikube-kubeconfig',
                     variable: 'KUBECONFIG'
                 )]) {
-                    sh 'helm upgrade --install freshmart ./helm/freshmart --namespace freshmart --create-namespace --set image.repository="$IMAGE" --set image.tag="$RELEASE_TAG" --set database.existingSecret=freshmart-db --wait --timeout 180s'
+                    sh '''
+                        echo "Checking Minikube connection..."
+                        kubectl get nodes
+
+                        echo "Deploying FreshMart with Helm..."
+                        helm upgrade --install freshmart ./helm/freshmart \
+                            --namespace freshmart \
+                            --create-namespace \
+                            --set image.repository="$IMAGE" \
+                            --set image.tag="$RELEASE_TAG" \
+                            --set database.existingSecret=freshmart-db \
+                            --wait \
+                            --timeout 180s
+
+                        echo "Checking FreshMart deployment..."
+                        kubectl rollout status deployment/freshmart \
+                            --namespace freshmart \
+                            --timeout=180s
+
+                        echo "Checking application pods..."
+                        kubectl get pods --namespace freshmart
+                    '''
                 }
             }
         }
