@@ -48,16 +48,46 @@ pipeline {
                     ).trim()
                 }
 
-                // Verify database initialization file
-                sh 'pwd && ls -ld db db/init.sql && git ls-files --error-unmatch db/init.sql'
+                echo '===== CHECKING DATABASE INITIALIZATION FILE ====='
 
-                // Start PostgreSQL database
-                sh 'docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db'
+                sh '''
+                    pwd
+                    ls -ld db db/init.sql
+                    git ls-files --error-unmatch db/init.sql
+                '''
 
-                // Connect Jenkins to the temporary PostgreSQL network
-                sh 'docker network connect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER"'
+                echo '===== STARTING TEMPORARY POSTGRESQL DATABASE ====='
 
-                // Run integration tests
+                sh '''
+                    docker compose -p "$COMPOSE_PROJECT_NAME" up -d --wait db
+                '''
+
+                echo '===== CONNECTING JENKINS TO TEST NETWORK ====='
+
+                sh '''
+                    docker network connect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER"
+                '''
+
+                echo '===== CHECKING DATABASE NAME AND TABLES ====='
+
+                sh '''
+                    docker compose -p "$COMPOSE_PROJECT_NAME" exec -T db sh -c '
+                        echo "DATABASE=$POSTGRES_DB"
+                        echo "USER=$POSTGRES_USER"
+
+                        psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "
+                            SELECT current_database(), current_schema();
+
+                            SELECT tablename
+                            FROM pg_tables
+                            WHERE schemaname = '\''public'\''
+                            ORDER BY tablename;
+                        "
+                    '
+                '''
+
+                echo '===== RUNNING INTEGRATION TESTS ====='
+
                 withEnv([
                     'TEST_DB_HOST=db',
                     'TEST_DB_PORT=5432'
@@ -69,16 +99,28 @@ pipeline {
             post {
                 always {
                     echo '===== DATABASE CONTAINER STATUS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" ps -a || true'
+
+                    sh '''
+                        docker compose -p "$COMPOSE_PROJECT_NAME" ps -a || true
+                    '''
 
                     echo '===== POSTGRESQL DATABASE LOGS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-color db || true'
+
+                    sh '''
+                        docker compose -p "$COMPOSE_PROJECT_NAME" logs --no-color db || true
+                    '''
 
                     echo '===== DISCONNECT JENKINS FROM TEST NETWORK ====='
-                    sh 'docker network disconnect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER" || true'
+
+                    sh '''
+                        docker network disconnect "${COMPOSE_PROJECT_NAME}_default" "$JENKINS_CONTAINER" || true
+                    '''
 
                     echo '===== CLEANING UP TEST CONTAINERS ====='
-                    sh 'docker compose -p "$COMPOSE_PROJECT_NAME" down || true'
+
+                    sh '''
+                        docker compose -p "$COMPOSE_PROJECT_NAME" down || true
+                    '''
                 }
             }
         }
@@ -143,6 +185,7 @@ pipeline {
                         kubectl get nodes
 
                         echo "Deploying FreshMart with Helm..."
+
                         helm upgrade --install freshmart ./helm/freshmart \
                             --namespace freshmart \
                             --create-namespace \
@@ -150,15 +193,17 @@ pipeline {
                             --set image.tag="$RELEASE_TAG" \
                             --set database.existingSecret=freshmart-db \
                             --wait \
-                            --timeout 180s
+                            --timeout 5m
 
                         echo "Checking FreshMart deployment..."
+
                         kubectl rollout status deployment/freshmart \
                             --namespace freshmart \
                             --timeout=180s
 
                         echo "Checking application pods..."
                         kubectl get pods --namespace freshmart
+                        kubectl get services --namespace freshmart
                     '''
                 }
             }
@@ -167,6 +212,7 @@ pipeline {
 
     post {
         always {
+            echo '===== PIPELINE CLEANUP ====='
             sh 'docker logout ghcr.io || true'
         }
     }
